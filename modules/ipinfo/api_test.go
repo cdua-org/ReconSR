@@ -145,7 +145,6 @@ func TestIPInfo_NetworkErrors(t *testing.T) {
 		target      string
 		overrideURL string
 		expectedErr string
-		mockPaid    bool
 		timeout     bool
 	}{
 		{
@@ -153,13 +152,6 @@ func TestIPInfo_NetworkErrors(t *testing.T) {
 			target:      "192.0.2.2",
 			overrideURL: string([]byte{0x7f}),
 			expectedErr: "invalid default API URL",
-		},
-		{
-			name:        "Invalid JoinPath",
-			target:      "192.0.2.2%XX",
-			overrideURL: "http://api.ipinfo.io",
-			mockPaid:    true,
-			expectedErr: "failed to join url path",
 		},
 		{
 			name:        "Network Timeout",
@@ -171,12 +163,6 @@ func TestIPInfo_NetworkErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.mockPaid {
-				oldPaid := resolver.IPINFOPaid
-				resolver.IPINFOPaid = true
-				defer func() { resolver.IPINFOPaid = oldPaid }()
-			}
-
 			if tt.timeout {
 				oldHTTPTimeout := resolver.HTTPTimeout
 				resolver.HTTPTimeout = 1 * time.Millisecond
@@ -302,6 +288,96 @@ func TestIPInfo_TransportErrors(t *testing.T) {
 			t.Errorf("expected close error, got: %v", exec.Error)
 		}
 	})
+}
+
+func TestIPInfo_RequestPath(t *testing.T) {
+	t.Setenv("RECONSR_IPINFO", "test-api-key")
+
+	oldTimeout := resolver.HTTPTimeout
+	oldRetries := resolver.MaxRetriesIPMeta
+	oldDelay := resolver.RetryBaseDelay
+	oldPaid := resolver.IPINFOPaid
+	resolver.HTTPTimeout = 100 * time.Millisecond
+	resolver.MaxRetriesIPMeta = 1
+	resolver.RetryBaseDelay = time.Millisecond
+	defer func() {
+		resolver.HTTPTimeout = oldTimeout
+		resolver.MaxRetriesIPMeta = oldRetries
+		resolver.RetryBaseDelay = oldDelay
+		resolver.IPINFOPaid = oldPaid
+	}()
+
+	m := New()
+
+	tests := []struct {
+		name     string
+		target   string
+		wantPath string
+		paid     bool
+	}{
+		{
+			name:     "Lite path",
+			target:   "192.0.2.20",
+			wantPath: "/lite/192.0.2.20",
+			paid:     false,
+		},
+		{
+			name:     "Paid path",
+			target:   "192.0.2.21",
+			wantPath: "/lookup/192.0.2.21",
+			paid:     true,
+		},
+		{
+			name:     "Escapes path traversal",
+			target:   "../192.0.2.22",
+			wantPath: "/lite/..%2F192.0.2.22",
+			paid:     false,
+		},
+		{
+			name:     "Escapes percent sequence",
+			target:   "192.0.2.23%XX",
+			wantPath: "/lookup/192.0.2.23%25XX",
+			paid:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotPath string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.EscapedPath()
+				w.WriteHeader(http.StatusOK)
+				if _, err := w.Write([]byte(`{"ip":"192.0.2.20"}`)); err != nil {
+					t.Logf("write err: %v", err)
+				}
+			}))
+			defer server.Close()
+
+			oldAPI := defaultAPIURL
+			defaultAPIURL = server.URL + "/"
+			resolver.IPINFOPaid = tt.paid
+			defer func() {
+				defaultAPIURL = oldAPI
+				resolver.IPINFOPaid = oldPaid
+			}()
+
+			out, err := m.Exec(schema.ModuleInput{
+				Functions: []string{constants.FuncGetIPInfo},
+				Target:    schema.Entity{Type: constants.TypeIPv4, Value: tt.target},
+			})
+			if err != nil {
+				t.Fatalf("unexpected exec err: %v", err)
+			}
+
+			exec := out.Executions[0]
+			if exec.Error != nil {
+				t.Fatalf("expected no error, got: %v", *exec.Error)
+			}
+			if gotPath != tt.wantPath {
+				t.Errorf("expected request path %q, got %q", tt.wantPath, gotPath)
+			}
+		})
+	}
 }
 
 func TestDoRequest_CreateError(t *testing.T) {

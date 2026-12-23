@@ -21,23 +21,16 @@ var defaultAPIURL = "https://api.ipinfo.io/"
 func processCheck(exec *schema.ModuleExecution, targetValue, apiKey string, gen *modutil.LocalIDGenerator) {
 	dbg.Printf("%s target=%q", constants.FuncGetIPInfo, targetValue)
 
-	u, err := url.Parse(defaultAPIURL)
-	if err != nil {
-		dbg.Printf("%s error target=%q stage=url_parse err=%v", constants.FuncGetIPInfo, targetValue, err)
-		modutil.SetError(exec, "invalid default API URL: %v", err)
-		return
-	}
-
-	basePath := "lite/"
+	var requestURL string
+	var err error
 	if resolver.IPINFOPaid {
-		basePath = "lookup/"
+		requestURL, err = url.JoinPath(defaultAPIURL, "lookup", url.PathEscape(targetValue))
+	} else {
+		requestURL, err = url.JoinPath(defaultAPIURL, "lite", url.PathEscape(targetValue))
 	}
-	var joinErr error
-	u.Path, joinErr = url.JoinPath(u.Path, basePath, targetValue)
-	if joinErr != nil {
-		errStr := fmt.Sprintf("failed to join url path: %v", joinErr)
-		exec.Error = &errStr
-		dbg.Printf("%s error target=%q msg=\"failed to join url path\" err=%v", constants.FuncGetIPInfo, targetValue, joinErr)
+	if err != nil {
+		dbg.Printf("%s error target=%q stage=url_join err=%v", constants.FuncGetIPInfo, targetValue, err)
+		modutil.SetError(exec, "invalid default API URL: %v", err)
 		return
 	}
 
@@ -49,7 +42,7 @@ func processCheck(exec *schema.ModuleExecution, targetValue, apiKey string, gen 
 	var parsed ipinfoResponse
 
 	for attempt := 1; attempt <= resolver.MaxRetriesIPMeta; attempt++ {
-		body, statusCode, _, err := doRequest(ctx, u.String(), apiKey)
+		body, statusCode, _, err := doRequest(ctx, requestURL, apiKey)
 		if err != nil {
 			lastErr = err
 			dbg.Printf("%s error target=%q stage=request attempt=%d err=%v", constants.FuncGetIPInfo, targetValue, attempt, lastErr)
